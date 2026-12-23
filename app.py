@@ -144,7 +144,7 @@ with c_head1: st.title("🦅 Şahin/Güvercin Paneli")
 with c_head2: 
     if st.button("Çıkış"): st.session_state['logged_in'] = False; st.rerun()
 
-tab1, tab2, tab3, tab4, tab_textdata, tab6, tab7, tab_roberta, tab_tone, tab_imp, tab_rapor = st.tabs([
+tab1, tab2, tab3, tab4, tab_textdata, tab6, tab7, tab_roberta, tab_tone, tab_imp, tab_rapor, tab_lab = st.tabs([
     "📈 Dashboard",
     "📝 Veri Girişi",
     "📊 Veriler",
@@ -156,6 +156,7 @@ tab1, tab2, tab3, tab4, tab_textdata, tab6, tab7, tab_roberta, tab_tone, tab_imp
     "🗺️ Ton Haritası & Konular",
     "📅 Haberler",
     "📄 Rapor",
+    "🔬 Analiz Laboratuvarı",
 ])
 
 ENFLATION_EXPECTATION_COLS = [
@@ -2522,3 +2523,13 @@ with tab_rapor:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 key="btn_rapor_indir",
             )
+
+with tab_lab:
+    st.subheader("Analiz Laboratuvarı")
+    st.caption("Deneysel sonuçlar ana endekse, rapora veya veritabanına yazılmaz.")
+    if st.toggle("Karşılaştırmayı aç", key="ppk_lab_enabled"):
+        try:
+            import ppk_lab
+            ppk_lab.render(utils)
+        except Exception as exc:
+            st.warning(f"Laboratuvar açılamadı ({type(exc).__name__}). Önbellek ve veri biçimini kontrol edin.")

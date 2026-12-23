@@ -63,14 +63,22 @@ def reviewers(before, after, communication, abg):
                            "yorumlar.json", "application/json")
 
 
+def thresholds(frame, details, utils):
+    ann = utils.fetch_annotations()
+    fit = None if ann.empty else analysis.optimize(frame, details, ann, utils.text_fingerprint)
+    if fit is None:
+        st.info("Eşik seçimi için yeterli eşleşme, sınıf veya ayrı toplantı yok.")
+        return
+    (n, margin), cutoff, scores = fit
+    st.subheader("Uzman etiketleriyle eşik seçimi")
+    st.write(f"Test başlangıcı {cutoff:%d.%m.%Y} · Nötr olasılığı ≥ {n:.0%} veya mutlak ton < {margin:.2f} ise ayarlı etiket nötr.")
+    st.caption("İlk yaklaşık %70 ile 117 eşik çifti arasından makro F1 seçilir. Sonraki toplantılar seçimde kullanılmaz. Tekil karar dışı cümleler ilk görüldüğü tarihte sayılır. Çoğunluk gerekir, tek oy geçerlidir. Çekimser yanıtlar hata sayılır. Bu, geçmiş veride zaman sıralı bir sınamadır.")
+    st.dataframe(scores.round(4), hide_index=True)
+    st.download_button("Eşik karşılaştırmasını indir", scores.to_csv(index=False).encode("utf-8-sig"), "esikler.csv")
+    st.caption("Ayarlı seri yalnızca karşılaştırma içindir. Seçim dönemindeki değerler geriye dönük hesaplanır. Piyasa testi ve birleşik endeks standart iletişim puanını kullanır.")
+
+
 def checks(frame, details, utils):
-    if st.checkbox("Uzman etiketleriyle karşılaştır"):
-        ann = utils.fetch_annotations()
-        if ann.empty:
-            st.info("Etiket bulunamadı.")
-        else:
-            st.dataframe(pd.DataFrame(analysis.validation(details, ann, utils.text_fingerprint)), hide_index=True)
-            st.caption("Tekil karar dışı cümleler ve çoğunluk oyu kullanılır. Tek oy geçerlidir. Çekimser sonuçlar F1 dışında kalır. Bu bir bağımsız test kümesi değildir.")
     st.subheader("Beklenti ve piyasa tepkisi")
     template = frame[["id"]].assign(beklenti_bp="", tepki_5="", tepki_15="", tepki_30="", tepki_60="")
     st.download_button("Piyasa CSV şablonu", template.to_csv(index=False), "piyasa.csv")
@@ -102,12 +110,13 @@ def checks(frame, details, utils):
 def render(utils):
     logs, sentences = utils.fetch_all_data(), utils.fetch_sentences(version=utils.PIPELINE_VERSION)
     if logs.empty or sentences.empty:
-        st.info("Ton Haritası sekmesinde cümle önbelleğini kontrol edin.")
+        st.info("Supabase bağlantısını ve Ton Haritası sekmesindeki önbelleği kontrol edin.")
         return
     logs = logs.copy()
     logs["source"] = logs.source.fillna("Kaynak belirtilmedi")
-    source = st.selectbox("Aynı kaynak içinde karşılaştır", logs.source.unique(), key="ppk_source")
-    logs = logs[logs.source == source].copy()
+    series = logs.source.map(analysis.source_group)
+    source = st.selectbox("Karar serisi", series.unique(), key="ppk_series")
+    logs = logs[series == source].copy()
     logs["period_date"] = pd.to_datetime(logs.period_date, errors="coerce")
     logs = logs.dropna(subset=["period_date"]).sort_values("period_date")
     if logs.period_date.duplicated().any():
@@ -118,6 +127,12 @@ def render(utils):
         st.warning(f"{len(logs)-len(details)} kayıt eksik, geçersiz veya güncel değil. Ton Haritası önbelleğini kontrol edin.")
     if not details:
         return
+    st.caption(f"{len(details)} karar · {logs.source.nunique()} kaynak adı · {frame['Karar (bp)'].notna().sum()} politika faizi değişimi okundu. Ara kararlar tarih sırasına dahildir.")
+    if st.checkbox("Uzman etiketleriyle karşılaştır", value=True):
+        try:
+            thresholds(frame, details, utils)
+        except Exception as exc:
+            st.warning(f"Etiket karşılaştırması çalışmadı ({type(exc).__name__}). Temel seri kullanılabilir.")
     labels = {r.id: f"{r.Tarih:%Y-%m-%d} · #{r.id}" for r in frame.itertuples()}
     current = st.selectbox("Karar tarihi", list(details)[::-1], format_func=labels.get, key="ppk_date")
     pos = frame.index[frame.id == current][0]
@@ -132,7 +147,11 @@ def render(utils):
         st.write("Ham ton tüm cümlelerin P(şahin) − P(güvercin) ortalamasıdır. Karar hariç ham yalnızca tespit edilen faiz kararlarını çıkarır. İletişim ayrıca koşullu makroihtiyati tedbirleri ve belirsiz cümleleri dışarıda bırakır. Nötr olasılığı en az %60 ise katkı sıfırdır. Diğer cümlelerde nötr en yüksekse veya mutlak fark 0,20 altındaysa sonuç belirsizdir.")
         st.write("Karar ve yönlendirme sözcük kalıplarıyla belirlenir. İngilizce PPK metinleri için tasarlandı. Yönlendirme yalnızca bu gruptaki katkıların ortalamasıdır. Eşikler deneysel, boş değerler hesaplanamayan sonuçlardır.")
     table = frame.set_index("Tarih")
-    st.line_chart(table[["Ham", "İletişim", "Yönlendirme"]].astype(float))
+    cols = ["Ham", "İletişim", "Yönlendirme"]
+    if "Ayarlı" in frame:
+        cols.append("Ayarlı")
+        st.caption(f"Ayarlı iletişim {doc['Ayarlı']:+.3f}" if pd.notna(doc["Ayarlı"]) else "Ayarlı iletişim hesaplanamadı.")
+    st.line_chart(table[cols].astype(float))
     st.bar_chart(table[["Değişim"]].astype(float))
     st.download_button("Tarihsel skorları indir", frame.to_csv(index=False).encode("utf-8-sig"), "ppk.csv")
     st.dataframe(pd.DataFrame(after), hide_index=True)

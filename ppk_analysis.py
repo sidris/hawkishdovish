@@ -16,6 +16,23 @@ def normalize(text):
     return " ".join(text.lower().replace("i̇", "i").split()).strip(" .")
 
 
+def source_group(name):
+    key = normalize(name).replace("ı", "i")
+    if key in {"tcmb", "tcmb ppk", "tcmb ppk karari", "tcmb ppk ara karari"}:
+        return "TCMB PPK"
+    return name
+
+
+def decision_text(text, previous=""):
+    """Rejoin a split decision lead-in only for an immediately following action."""
+    head = normalize(previous).rstrip(" :")
+    action = re.sub(r"^(?:[-•–—*]|\(?\d+[.)])\s*", "", normalize(text))
+    if (re.search(r"\bdecided to$", head) and re.match(VERB + r"\b", action)
+            and re.search(RATE, action)):
+        return head + " " + action
+    return normalize(text)
+
+
 def role(text):
     s = normalize(text)
     if re.search(PRUDENTIAL, s) and re.search(r"in case|\bif\b|halinde", s):
@@ -23,7 +40,7 @@ def role(text):
     if re.search(RATE, s) and (
         re.search(r"\bdecided to (?:also )?" + VERB + r"\b", s)
         or re.search(r"\b(?:committee|bank|mpc|board) (?:has )?(?:also )?" + VERB + r"\b", s)
-        or re.search(r"\bwas (?:kept|maintained|raised|lowered|reduced|increased|left unchanged)\b", s)
+        or re.search(r"\b(?:was|were|has been|have been) (?:kept|maintained|raised|lowered|reduced|increased|left unchanged)\b", s)
     ):
         return "Karar"
     if re.search(r"politika faiz|gecelik.*borç|repo ihale", s) and re.search(
@@ -41,7 +58,13 @@ def basis_points(text):
     s = normalize(text)
     if role(s) != "Karar" or not re.search(r"policy rate|repo auction|politika faiz|repo ihale", s):
         return None
+    policy = re.search(r"policy rate|repo auction|politika faiz|repo ihale", s)
+    # A shared passive predicate may follow both the policy and overnight rates.
+    if re.search(r"\b(?:were|have been) (?:kept|maintained|left unchanged)\b", s[policy.end():]):
+        return 0
     s = re.split(r"overnight|gecelik", s)[0]
+    if not re.search(r"policy rate|repo auction|politika faiz|repo ihale", s):
+        return None
     if re.search(r"\b(?:keep|kept|hold|held|unchanged|maintained|maintain)\b|sabit tut", s):
         return 0
     pair = re.search(r"from\s+([\d.]+)\s*(?:percent|%)\s+to\s+([\d.]+)\s*(?:percent|%)", s)
@@ -72,8 +95,16 @@ def average(values):
 
 def analyze(group):
     rows = []
+    previous = ""
+    decisions = []
     for r in group.sort_values("sent_idx").itertuples():
-        kind = role(r.sentence)
+        s = decision_text(r.sentence, previous)
+        previous = r.sentence
+        kind = role(s)
+        if kind == "Karar":
+            bp = basis_points(s)
+            if bp is not None:
+                decisions.append(bp)
         label, score = classify(r.hawk, r.dove, r.neut, kind)
         old = "Şahin" if r.diff >= .1 else "Güvercin" if r.diff <= -.1 else "Nötr"
         rows.append({"No": int(r.sent_idx)+1, "Cümle": r.sentence, "Tür": kind,
@@ -84,7 +115,7 @@ def analyze(group):
         "Karar hariç ham": average(r["Ham"] for r in rows if r["Tür"] != "Karar"),
         "İletişim": average(r["Katkı"] for r in rows),
         "Yönlendirme": average(r["Katkı"] for r in rows if r["Tür"] == "Yönlendirme"),
-        "Karar (bp)": next((x for r in rows if (x := basis_points(r["Cümle"])) is not None), None),
+        "Karar (bp)": decisions[0] if len(set(decisions)) == 1 else None,
         "Kapsam": sum(r["Katkı"] is not None for r in rows),
         "Toplam": len(rows),
     }
@@ -96,7 +127,7 @@ def history(logs, sentences, fingerprint):
     for doc in logs.sort_values("period_date").itertuples():
         g = groups.get(str(doc.id))
         dt = pd.Timestamp(doc.period_date)
-        item = {"id": doc.id, "Tarih": dt}
+        item = {"id": doc.id, "Tarih": dt, "Özgün kaynak": doc.source}
         metrics.append(item)
         if g is None:
             continue
@@ -142,17 +173,27 @@ def changes(before, after):
                   for i, r in enumerate(before) if i not in used]
 
 
-def validation(details, annotations, fingerprint):
-    from sklearn.metrics import f1_score
+def examples(details, annotations, fingerprint):
     labels = {"HAWK": "Şahin", "DOVE": "Güvercin", "NEUT": "Nötr"}
     votes = {}
     for key, group in annotations.groupby("sentence_hash"):
         counts = group.drop_duplicates("annotator").label.value_counts()
         if counts.iloc[0] > counts.sum()/2 and counts.index[0] in labels:
             votes[key] = labels[counts.index[0]]
-    unique = {fingerprint(r["Cümle"]): r for doc in details.values() for r in doc
-              if r["Tür"] != "Karar"}
-    matched = [(votes[k], r) for k, r in unique.items() if k in votes]
+    # Keep a repeated sentence in its first meeting only, before splitting.
+    unique = {}
+    for doc_id, rows in details.items():
+        for r in rows:
+            key = fingerprint(r["Cümle"])
+            if key in votes and r["Tür"] != "Karar":
+                unique.setdefault(key, (votes[key], r, doc_id))
+    return list(unique.values())
+
+
+def validation(details, annotations, fingerprint):
+    from sklearn.metrics import f1_score
+    labels = {"HAWK": "Şahin", "DOVE": "Güvercin", "NEUT": "Nötr"}
+    matched = [(v, r) for v, r, _ in examples(details, annotations, fingerprint)]
     result = []
     for method in ("Eski", "Yeni"):
         active = [(v, r[method]) for v, r in matched if r[method] in labels.values()]
@@ -161,6 +202,63 @@ def validation(details, annotations, fingerprint):
                                                         average="macro", zero_division=0) if active else None,
                        "Doğru / tüm eşleşen": sum(v == p for v, p in active)/len(matched) if matched else None})
     return result
+
+
+def predict(row, params):
+    if row["Tür"] in ("Karar", "Koşullu tedbir"):
+        return row["Yeni"], None
+    neutral, margin = params
+    diff = row["Ham"]
+    if row["P(nötr)"] >= neutral or abs(diff) < margin:
+        return "Nötr", 0.
+    return ("Şahin" if diff > 0 else "Güvercin"), diff
+
+
+def quality(samples, rule):
+    # Abstentions are false negatives. A method cannot win by ignoring hard rows.
+    pairs = [(label, rule(row)) for label, row, _ in samples]
+    f1 = []
+    for label in ("Şahin", "Nötr", "Güvercin"):
+        hits = sum(a == b == label for a, b in pairs)
+        denom = sum((a == label) + (b == label) for a, b in pairs)
+        f1.append(2 * hits / denom if denom else 0.)
+    correct = sum(a == b for a, b in pairs)
+    return {"N": len(pairs), "Doğru": correct, "Doğruluk": correct / len(pairs),
+            "Makro F1": mean(f1), "Çekimser": sum(b in ("İncele", "Belirsiz") for _, b in pairs)}
+
+
+def optimize(frame, details, annotations, fingerprint):
+    samples = examples(details, annotations, fingerprint)
+    if len(samples) < 20:
+        return None
+    dates = frame.set_index("id")["Tarih"].to_dict()
+    samples.sort(key=lambda x: dates[x[2]])
+    cutoff = dates[samples[int(.70 * len(samples))][2]]
+    train = [s for s in samples if dates[s[2]] < cutoff]
+    test = [s for s in samples if dates[s[2]] >= cutoff]
+    if len(train) < 12 or len(test) < 5 or len({s[0] for s in train}) < 3:
+        return None
+    def objective(params):
+        stats = quality(train, lambda r: predict(r, params)[0])
+        return stats["Makro F1"], stats["Doğruluk"], -abs(params[0]-.6), -abs(params[1]-.2)
+    grid = [(n, m) for n in (.4, .5, .6, .7, .8, .9, .95, .99, 1.)
+            for m in (.05, .1, .15, .2, .3, .4, .5, .6, .7, .8, .9, .95, .99)]
+    best = max(grid, key=objective)
+    rules = {"Ana": lambda r: r["Eski"], "Laboratuvar": lambda r: r["Yeni"],
+             "Ayarlı": lambda r: predict(r, best)[0]}
+    results = [{"Dönem": split, "Yöntem": method, **quality(part, rule)}
+               for split, part in [("Seçim", train), ("Test", test), ("Tümü", samples)]
+               for method, rule in rules.items()]
+    adjusted = {}
+    for doc_id, rows in details.items():
+        contributions = []
+        for row in rows:
+            row["Ayarlı"], value = predict(row, best)
+            contributions.append(value)
+        adjusted[doc_id] = average(contributions)
+    frame["Ayarlı"] = frame.id.map(adjusted).astype(float)
+    frame["Ayarlı değişim"] = frame["Ayarlı"].diff()
+    return best, cutoff, pd.DataFrame(results)
 
 
 def market(frame, csv):

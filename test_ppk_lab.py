@@ -27,6 +27,44 @@ def sample():
 
 
 class TestLab(unittest.TestCase):
+    def test_source(self):
+        for s in ("TCMB", "TCMB PPK Kararı", "TCMB PPK", "TCMB PPK Ara Kararı", " TCMB  PPK KARARI "):
+            self.assertEqual(a.source_group(s), "TCMB PPK")
+        self.assertEqual(a.source_group("TCMB Sunumu"), "TCMB Sunumu")
+
+    def test_bullets_and_corridor(self):
+        intro = "The Monetary Policy Committee (MPC) has decided to: ."
+        item = "- increase the policy rate (one-week repo auction rate) from 10.25 percent to 15 percent, and."
+        self.assertEqual(a.basis_points(a.decision_text(item, intro)), 475)
+        self.assertIsNone(a.basis_points(a.decision_text(item, "A possible future action:")))
+        overnight = "Accordingly, the Committee has decided to raise the Central Bank overnight lending rate to 46 percent."
+        unchanged = "The policy rate (the one-week repo auction rate), and the Central Bank overnight borrowing rate were kept at 42.5 percent and 41 percent, respectively.."
+        self.assertIsNone(a.basis_points(overnight))
+        self.assertEqual(a.basis_points(unchanged), 0)
+        _, sentences = sample()
+        g = sentences.iloc[:3].copy()
+        for first, second, expected in [(intro,item,475),(overnight,unchanged,0)]:
+            g["sentence"] = [first, second, "Inflation risks persist."]
+            rows, stats = a.analyze(g)
+            self.assertEqual(stats["Karar (bp)"], expected)
+            self.assertEqual(rows[1]["Yeni"], "Hariç")
+
+    def test_threshold_split(self):
+        logs, sentences = sample()
+        frame, details = a.history(logs, sentences, str)
+        votes = []
+        for i in range(30):
+            doc = 1 if i < 20 else 2
+            details[doc].append(dict(details[doc][-1], **{"Cümle":str(i), "Ham":(i%3-1)*.7}))
+            votes.append(dict(sentence_hash=str(i), annotator="test", label=["DOVE","NEUT","HAWK"][i%3]))
+        details[3].append(details[1][-1].copy())
+        ann = pd.DataFrame(votes)
+        best, cutoff, scores = a.optimize(frame, details, ann, str)
+        self.assertEqual(cutoff, logs.iloc[1].period_date)
+        self.assertEqual(scores.N.tolist(), [20]*3+[10]*3+[30]*3)
+        ann.loc[20:, "label"] = "HAWK"
+        self.assertEqual(a.optimize(frame, details, ann, str)[0], best)
+
     def test_scores(self):
         logs, sentences = sample()
         copy = sentences.copy()
@@ -108,7 +146,7 @@ import ppk_lab
 ppk_lab.setting = lambda name: None
 logs, sentences = sample()
 ppk_lab.render(SimpleNamespace(fetch_all_data=lambda: logs, PIPELINE_VERSION="v2",
-    fetch_sentences=lambda version: sentences, text_fingerprint=str,
+    fetch_sentences=lambda version: sentences, text_fingerprint=str, fetch_annotations=pd.DataFrame,
     calculate_abg_scores=lambda x: pd.DataFrame([dict(abg_index=1.,n_match=7)])))
 """).run(timeout=30)
         self.assertFalse(app.exception)

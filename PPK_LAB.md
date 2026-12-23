@@ -5,10 +5,10 @@ Bu dal, mevcut on bir sekmeyi korur. Son sekmede **Karşılaştırmayı aç** se
 ## İlk kontrol
 
 1. Mevcut uygulamanın bağımlılıkları ve gizli ayarlarıyla ayrı bir test dağıtımı kullanın. `python -m unittest test_ppk_lab` sentetik kayıtlar ve taklit API yanıtlarıyla çalışır. Uygulamayı `streamlit run app.py` ile açın.
-2. Aynı kaynağı ve karar tarihini seçin. Kimlik, tarih, metin özeti, olasılıklar ve cümle bütünlüğü uymayan kayıtlar hesap dışında kalır. Eksik önceki kayıt varsa değişim boş kalır. Kaynak adları farklıysa aynı seri içinde karşılaştırılmaz.
+2. Aynı kaynağı ve karar tarihini seçin. Kimlik, tarih, metin özeti, olasılıklar ve cümle bütünlüğü uymayan kayıtlar hesap dışında kalır. Eksik önceki kayıt varsa değişim boş kalır. TCMB, TCMB PPK, TCMB PPK Kararı ve TCMB PPK Ara Kararı tek seridir. Ara kararlar kronolojiye dahildir. Özgün kaynak adı dışa aktarılır.
 3. **Ham** tüm cümleleri, **Karar hariç ham** ise faiz kararları dışındaki cümleleri kullanır. **İletişim** nötr olasılığı en az %60 olan cümleleri sıfır sayar. Diğerlerinde nötr en yüksekse veya mutlak fark 0,20 altındaysa çekimser kalır. Koşullu makroihtiyati tedbirleri incelemeye ayırır. Çekimser ve incelemeye ayrılan cümleler paydaya girmez. Kapsamı kontrol edin.
 4. Karar, yönlendirme ve metin eşleştirme kuralları yaklaşık sonuç verir. İngilizce karar metinleri esas alınmıştır. İki dilin eşdeğerliği sınanmadı. Faiz değişimi tanınmazsa sayı boş bırakılır. Aynı tarihte mükerrer kayıtlar karşılaştırmayı durdurur.
-5. Uzman karşılaştırmasında tekil cümle başına çoğunluk kullanılır. Beraberlikler atlanır. F1 yalnızca puanlanan örneklerdedir. Kapsam farklı olduğunda tüm eşleşenlere göre doğruluğu da inceleyin.
+5. Uzman karşılaştırmasında tekil cümle başına çoğunluk kullanılır. Beraberlikler atlanır. Her cümle ilk görüldüğü tarihte yer alır. İlk yaklaşık %70 içinde 117 eşik çifti makro F1 ile karşılaştırılır. Eşitlikte doğruluk ve ardından önceki eşiklere yakınlık tercih edilir. Sonraki toplantılar test için ayrılır. Çekimser tahminler hata sayılır. Ayarlı seri ayrı tutulur ve piyasa testine dahil edilmez.
 
 ## İsteğe bağlı API bağlantıları
 

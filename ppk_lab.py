@@ -1,14 +1,11 @@
 """Isolated Streamlit view for PPK analysis."""
-import hashlib
-import json
 import os
-from statistics import median, mean as mean_tone
 
 import pandas as pd
 import streamlit as st
 
 import ppk_analysis as analysis
-import ppk_models as models
+import ppk_reviews
 
 
 def setting(name):
@@ -16,51 +13,6 @@ def setting(name):
         return st.secrets.get(name, os.getenv(name))
     except FileNotFoundError:
         return os.getenv(name)
-
-
-def reviewers(before, after, communication, abg):
-    st.subheader("Bağımsız model yorumları")
-    data = models.payload(before, after)
-    st.caption("İstekler ücretli olabilir. Yalnızca seçili sağlayıcılara güncel ve varsa önceki kararın numaralı cümleleri gönderilir.")
-    with st.expander("Gönderilecek metinler ve talimat"):
-        st.text(models.PROMPT)
-        st.json(data)
-    enabled = {}
-    for name in models.URLS:
-        key, model = (setting("PPK_" + name.upper() + suffix) for suffix in ("_KEY", "_MODEL"))
-        if key and model:
-            enabled[name] = (key, model)
-    if not enabled:
-        st.info("Harici modeller kapalı. Bağlantı için PPK_LAB.md dosyasındaki ayarları kullanın.")
-        return
-    selected = st.multiselect("Sağlayıcılar", list(enabled), key="ppk_providers")
-    token = hashlib.sha256((models.PROMPT + json.dumps(data)).encode()).hexdigest()
-    cache = st.session_state.setdefault("ppk_reviews", {})
-    run = st.button("Seçilenlere gönder ve değerlendir", disabled=not selected)
-    results = []
-    for name in selected:
-        key, model = enabled[name]
-        index = (token, name, model)
-        if run and index not in cache:
-            try:
-                with st.spinner(name + " değerlendiriyor"):
-                    cache[index] = models.review(name, model, key, data)
-            except Exception:
-                st.warning(f"{name} yanıtı alınamadı veya doğrulanamadı. Model ve bağlantı ayarlarını kontrol edin.")
-        if index in cache:
-            results.append({"Model": name, "Sürüm": model, **cache[index]})
-    if results:
-        st.dataframe(pd.DataFrame(results), hide_index=True)
-        tones = [r["ton"] for r in results if r["ton"] is not None]
-        if len(tones) >= 2:
-            st.write(f"LLM medyanı {median(tones):+.1f} · En yüksek ve en düşük puan farkı {max(tones)-min(tones)}")
-            if pd.notna(communication) and abg is not None:
-                combined = .75 * mean_tone(tones) + .20 * communication * 100 + .05 * abg
-                if len(tones) == 3:
-                    st.metric("Deneysel beş model endeksi", f"{combined:+.1f}")
-                    st.caption("Her büyük dil modeli %25, deneysel RoBERTa %20, karar hariç ABG %5. Ağırlıklar doğrulanmadı.")
-        st.download_button("Yorumları indir", json.dumps(results, ensure_ascii=False, indent=2),
-                           "yorumlar.json", "application/json")
 
 
 def thresholds(frame, details, utils):
@@ -174,4 +126,13 @@ def render(utils):
             st.caption(f"Karar hariç ABG {abg:+.1f} / 100 · {result.n_match} eşleşme")
         else:
             st.caption("Karar hariç ABG için 6 eşleşme bulunamadı.")
-    reviewers(before, after, doc["İletişim"], abg)
+    notice = st.session_state.pop("ppk_notice", None)
+    if notice:
+        outcome, count = notice
+        if outcome == "done":
+            st.success(f"{count} yeni analiz kaydedildi.")
+        elif outcome == "budget":
+            st.warning(f"{count} analiz kaydedildi. Sonraki istek bütçeyi aşacağı için duruldu.")
+        else:
+            st.warning(f"{count} analiz kaydedildi. Son isteği kontrol edin. Otomatik tekrar kapalı.")
+    ppk_reviews.show(frame, details, current, abg, getattr(utils, "supabase", None), setting)

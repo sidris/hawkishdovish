@@ -2526,7 +2526,7 @@ with tab_rapor:
 
 with tab_lab:
     st.subheader("Analiz Laboratuvarı")
-    st.caption("Deneysel sonuçlar ana endekse, rapora veya veritabanına yazılmaz.")
+    st.caption("Model yorumları ve kullanım bilgisi ayrı bir arşive kaydedilir. Ana endeks ve rapor değişmez.")
     if st.toggle("Karşılaştırmayı aç", key="ppk_lab_enabled"):
         try:
             import ppk_lab

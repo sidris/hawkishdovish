@@ -24,19 +24,31 @@ def payload(before, after):
             for k, rows in (("onceki", before), ("guncel", after))}
 
 
-def review(provider, model, key, data):
-    message = PROMPT + json.dumps(data, ensure_ascii=False)
+OUTPUT_LIMIT = 1024
+
+
+def message_for(data):
+    return PROMPT + json.dumps(data, ensure_ascii=False)
+
+
+def review(provider, model, key, data, usage=None):
+    message = message_for(data)
     body = {"model": model, "messages": [{"role": "user", "content": message}]}
     if provider == "Claude":
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
-        body["max_tokens"] = 1024
+        body["max_tokens"] = OUTPUT_LIMIT
     else:
         headers = {"Authorization": "Bearer " + key}
         body["response_format"] = {"type": "json_object"}
+        body["max_completion_tokens" if provider == "OpenAI" else "max_tokens"] = OUTPUT_LIMIT
     response = requests.post(URLS[provider], headers=headers, json=body,
                              timeout=(5, 45), allow_redirects=False)
     response.raise_for_status()
     obj = response.json()
+    if usage is not None:
+        counts = obj.get("usage") or {}
+        usage.update(input=counts.get("input_tokens", counts.get("prompt_tokens")),
+                     output=counts.get("output_tokens", counts.get("completion_tokens")))
     raw = (obj["content"][0]["text"] if provider == "Claude"
            else obj["choices"][0]["message"]["content"])
     result = json.loads(raw.strip().removeprefix("```json").removesuffix("```"))
